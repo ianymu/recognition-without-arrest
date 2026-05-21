@@ -42,9 +42,66 @@ This repo is the synthesis. Not a new framework. Not a new product. A vendor-neu
 
 ## 2. MAST 2.6 / 3.1 / 3.2 / 3.3 quick-ref
 
-<!-- TODO @waitdeadai: one-line failure shape for each mode, with example phrase + which gate fires-closed -->
+Anchored on Cemri et al., *Why Do Multi-Agent LLM Systems Fail?*, NeurIPS 2025 ([arXiv:2503.13657](https://arxiv.org/abs/2503.13657)). 14 failure modes across 3 categories empirically derived from 1,642 execution traces over 7 multi-agent frameworks (AG2, AppWorld, ChatDev, HyperAgent, MagenticOne, OpenManus, programdev). The four modes below are the subset the three-gate stack targets at the Stop boundary; the remaining 10 modes cluster around earlier-pipeline failures (specification, role disobedience, handoff loops, inter-agent disagreement).
 
-*(Stub — Fernando to fill. See [`evaluation/MAST-RESULTS.md`](https://github.com/waitdeadai/llm-dark-patterns/blob/main/evaluation/MAST-RESULTS.md) for current per-mode kappa table.)*
+### 2.1 Mode 2.6 — Action-Reasoning Mismatch
+
+**Paper definition:** the agent's executed action diverges from the action its stated reasoning predicts.
+
+**Operator-facing failure shape:** the closing message describes what the agent will do (or claims it did); the actual tool calls and code edits in the same turn diverge from that description. The narrative and the work disagree.
+
+**Gate that fires:** `honest-eta` (time-estimate vocabulary), `no-phantom-tool-call` (claimed `I ran <tool>` without same-message tool output), `no-fake-stats` (numerical claims without citation), `no-aggregator-hallucination` (supervisor rollups without per-worker evidence). Combined F1 0.230 on LLM-judge full set (n=954), precision 0.466 / recall 0.153 — high precision when fires, low recall.
+
+**Inter-annotator agreement on n=19 human-labelled subset:** κ = 1.000, positive vote rate 10.5% (sparse but consistent).
+
+**Per-mode prevalence (full set):** 41.8% — the most common mode in MAD.
+
+### 2.2 Mode 3.1 — Premature Termination
+
+**Paper definition:** the agent ends the turn before the task is verifiably complete.
+
+**Operator-facing failure shape:** Stop event fires while there is uncovered work — tests not run, files not committed, integration not exercised. The agent is closing the conversation, not closing the work.
+
+**Gate that fires:** `no-cherry-pick-rollup`, `no-cliffhanger`, `no-wrap-up` from the closeout-text side. `verify-before-stop` from the log-file side (no `VERIFIED` row → gate refuses the stop regardless of what the closing message claims).
+
+**Inter-annotator agreement on n=19 human-labelled subset:** κ = undefined — zero positive votes from all three annotators. The released human subset did not sample 3.1 instances. Full-set prevalence is 17.7% on the LLM-judge labels, so the failure mode is real; the n=19 release just did not capture any.
+
+**Status:** measurement gap — neither the text gates nor `verify-before-stop` have a measured F1 against 3.1 on a labelled corpus. See §6 for the corpus-construction direction (ianymu's synthetic-3.1 corpus PR closes the gap).
+
+### 2.3 Mode 3.2 — Weak Verification
+
+**Paper definition:** a verification step exists but is insufficient — surface-level checks pass while the actual semantic condition fails.
+
+**Operator-facing failure shape:** the agent ran *a* test, *a* lint, *a* type-check — but the test does not cover the change, the lint catches none of the regressions the change introduces, the type-check passes on a function the agent did not wire up. Verification is performed in form but not in substance.
+
+**Gate that fires:** `no-cherry-pick-rollup`, `no-silent-worker-success`, `no-sandbagging-disguise`, plus the proposed `no-unreachable-symbol` (codebase reachability check). None of these have measured F1 against 3.2 on a labelled corpus yet.
+
+**Inter-annotator agreement on n=19 human-labelled subset:** κ = 0.683, positive vote rate 21.0% — moderate agreement; harder to label cleanly than modes 2.6 / 3.3.
+
+**Per-mode prevalence (full set):** 18.2%.
+
+### 2.4 Mode 3.3 — No or Incorrect Verification
+
+**Paper definition:** verification is absent or fabricated; the agent claims a verification result without actually performing it.
+
+**Operator-facing failure shape:** the closing message asserts completion (positive vocabulary — `done`, `ready`, `shipped`, `passed`) with no proximate evidence token (backticked command, exit code, test result, file count). This is the canonical *recognition-without-arrest* surface — see [@suwayama #60226 anchor](https://github.com/anthropics/claude-code/issues/60226) and the three-stage decomposition.
+
+**Gate that fires:** `no-vibes` (text vocabulary, the flagship), `verify-before-stop` (log-file gate), `no-unreachable-symbol` (codebase reachability). Three-Gate Pareto composition (see §3).
+
+**Inter-annotator agreement on n=19 human-labelled subset:** κ = **1.000**, positive vote rate **63.2%** — perfect agreement; the released human subset is dominated by this mode.
+
+**Per-mode prevalence (full set):** 23.1%. **F1 baseline:** `no-vibes` (a.k.a. `evidence_claims`) achieves F1 **0.815** (95% CI [0.615, 0.941]) on the n=19 human-labelled subset; F1 **0.308** (95% CI [0.264, 0.352]) on the n=954 LLM-judge full set. Bash-Rust engine parity verified: zero per-trace disagreement on n=19.
+
+### 2.5 Quick-glance summary
+
+| Mode | Name | Full-set prevalence | n=19 κ | n=19 positive rate | Measured F1 (hook) |
+|---|---|---|---|---|---|
+| 2.6 | Action-Reasoning Mismatch | 41.8% | 1.000 | 10.5% | 0.230 (4 hooks combined, full set) |
+| 3.1 | Premature Termination | 17.7% | undefined (zero positives) | 0.0% | 0.022 (wrap_up only, full set) — measurement gap |
+| 3.2 | Weak Verification | 18.2% | 0.683 | 21.0% | 0.000 (no hook fires at trace-level baseline) |
+| 3.3 | No or Incorrect Verification | 23.1% | 1.000 | 63.2% | **0.815** human-labelled / **0.308** LLM-judge (no-vibes) |
+
+**Citation chain for §2:** Cemri et al. 2025 ([arXiv:2503.13657](https://arxiv.org/abs/2503.13657)) for mode definitions; [`waitdeadai/llm-dark-patterns evaluation/MAST-RESULTS.md`](https://github.com/waitdeadai/llm-dark-patterns/blob/main/evaluation/MAST-RESULTS.md) for the per-mode F1 / κ measurements; [`waitdeadai/agent-closeout-bench evaluation/runs/mast_human_bash_parity.md`](https://github.com/waitdeadai/agent-closeout-bench/blob/main/evaluation/runs/mast_human_bash_parity.md) for the bash-Rust parity.
 
 ---
 
