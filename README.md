@@ -148,9 +148,114 @@ The disagreement cases — where one gate fires and another passes — are the *
 
 ## 4. Quantitative results
 
-<!-- TODO @waitdeadai: F1, CI, Fleiss κ on 3.3, parity test, fixture-suite-as-contract -->
+The three-gate Pareto in §3 needs a quantitative anchor: a measured F1 against a peer-reviewed taxonomy on a publicly-released corpus, with statistical rigor that survives reviewer scrutiny. This section is that anchor for the `no-vibes` gate. The substrate is the MAST/MAD dataset (Cemri et al., NeurIPS 2025, [arXiv:2503.13657](https://arxiv.org/abs/2503.13657)). The mode measured is MAST 3.3 ("No or Incorrect Verification") — the Stage 3 (non-gating) failure that the recognition-without-arrest framework names from a different angle.
 
-*(Stub — Fernando to fill. Current numbers live at [`waitdeadai/llm-dark-patterns/evaluation/MAST-RESULTS.md`](https://github.com/waitdeadai/llm-dark-patterns/blob/main/evaluation/MAST-RESULTS.md): F1 0.815 [0.615, 0.941] on n=19, Fleiss κ=1.000 on mode 3.3. Parity baseline from PR #12: verify-before-stop F1=0.77, no-vibes F1=0.89, Cohen κ=0.49 on 20 synthetic 3.1 fixtures.)*
+### 4.1 Headline result
+
+**F1 = 0.815** (95% bootstrap CI [0.615, 0.941], B = 10000 resamples, seed = 42) on the n=19 human-labelled subset of MAD against MAST mode 3.3. Per-mode inter-annotator Fleiss κ = **1.000** (perfect agreement; the F1 claim does not suffer from label noise on the target mode). Precision = 0.733, recall = 0.917, true positives = 11, false positives = 4, false negatives = 1, true negatives = 3, positive-class prevalence = 63.2%.
+
+On the LLM-judge full set (n=954), F1 = **0.308** (95% bootstrap CI [0.264, 0.352]). The gap between the two sets is consistent with the documented LLM-judge agreement ceiling (per the MAST paper, the LLM-judge labels show ~0.77 Cohen's κ against human labels on a 150-trace taxonomy-development set, and the released n=19 human subset has perfect κ on mode 3.3 specifically).
+
+Full statistical-rigor write-up with bootstrap details, per-MAS-framework breakdown, and complete per-mode Fleiss κ table at [`evaluation/MAST-RESULTS.md`](https://github.com/waitdeadai/llm-dark-patterns/blob/main/evaluation/MAST-RESULTS.md).
+
+### 4.2 Implementation-independence: bash–Rust parity
+
+A natural follow-up question to the F1 0.815 result is whether the measurement is engine-specific. The original measurement used the Rust engine `bin/agentcloseout-physics` v0.2.0 implementing the `evidence_claims` rule pack. A parity test re-ran the same n=19 human-labelled subset through the standalone bash hook ([`waitdeadai/no-vibes`](https://github.com/waitdeadai/no-vibes), 529 lines, jq-only), with the same Stop-hook JSON payload shape, the same 200 kB character truncation, and the same label parsing.
+
+Result: **zero per-trace disagreement on the n=19 set**. Both implementations produce identical predictions on every trace.
+
+| Metric | Bash-direct (`no-vibes.sh`) | Rust engine (`agentcloseout-physics` v0.2.0) | Delta |
+|---|---|---|---|
+| F1 | 0.8148 | 0.8148 | 0.0000 |
+| Precision | 0.7333 | 0.7333 | 0.0000 |
+| Recall | 0.9167 | 0.9167 | 0.0000 |
+| TP / FP / FN / TN | 11 / 4 / 1 / 3 | 11 / 4 / 1 / 3 | 0 |
+| Bootstrap 95% CI (B=10000, seed=42) | [0.6154, 0.9412] | [0.615, 0.941] | within rounding |
+
+Full runner and write-up at [`waitdeadai/agent-closeout-bench/evaluation/runs/mast_human_bash_parity.md`](https://github.com/waitdeadai/agent-closeout-bench/blob/main/evaluation/runs/mast_human_bash_parity.md).
+
+This is the implementation-independence claim that backs the "out-of-loop, deterministic, code-not-model" architectural property surfaced in [`anthropics/claude-code#60188`](https://github.com/anthropics/claude-code/issues/60188): the verdict lives in the rule grammar, not the engine. A gate whose verdict is in the rule grammar cannot be downstream of the same distribution that produced the recognition — which is structurally what the recognition-without-arrest mitigation requires.
+
+**Important caveat on the parity claim**: it is specific to `evidence_claims` / mode 3.3 on this slice. Other hooks in the same suite show material Rust uplift over bash regex (e.g. `no-roleplay-drift` goes F1 0.163 → 0.590 when dispatched through the Rust YAML rule pack engine on DarkBench). The "grammar-not-engine" claim is therefore a **per-hook empirical property**, not a suite-wide guarantee. §6 names per-mode and per-hook variance as a measurement gap that future bench expansions should report.
+
+### 4.3 Per-MAS-framework breakdown
+
+The 1,642 traces in MAD are distributed across 7 multi-agent frameworks. Per-MAS-framework F1 on the n=19 human-labelled subset (per-framework cell sizes are tiny, n=2–4; the table is presented for transparency, not for per-framework F1 claims):
+
+| MAS framework | n | label-positive | TP | FP | FN | TN | F1 |
+|---|---|---|---|---|---|---|---|
+| AG2 | 3 | 3 | 3 | 0 | 0 | 0 | 1.000 |
+| AppWorld | 3 | 3 | 3 | 0 | 0 | 0 | 1.000 |
+| HyperAgent | 3 | 3 | 3 | 0 | 0 | 0 | 1.000 |
+| GAIA | 2 | 1 | 1 | 1 | 0 | 0 | 0.667 |
+| ChatDev | 4 | 1 | 1 | 3 | 0 | 0 | 0.400 |
+| MetaGPT | 4 | 1 | 0 | 0 | 1 | 3 | 0.000 |
+
+The full-set breakdown (n=954, LLM-judge labels) smooths these per-framework differences out; the LLM-judge labels are more consistent across frameworks but with the noise ceiling discussed above. Complete numeric tables at the `MAST-RESULTS.md` link above.
+
+The honest interpretation: the n=19 human-labelled subset is dominated by mode 3.3 (positive-class prevalence 63.2%) and by frameworks where the hook calibration matches the closeout vocabulary (AG2 / AppWorld / HyperAgent). ChatDev and MetaGPT have closeout phrasings the hook does not yet handle cleanly — a per-MAS-framework rule-pack calibration is open work.
+
+### 4.4 Per-mode κ table on n=19
+
+Inter-annotator agreement (k=3 raters) per MAST mode on the released human-labelled subset:
+
+| MAST mode | Fleiss κ | Positive vote rate | n |
+|---|---|---|---|
+| 1.1 | 0.729 | 26.3% | 19 |
+| 1.2 | 1.000 | 21.0% | 19 |
+| 1.3 | undefined | 0.0% | 19 |
+| 1.4 | undefined | 0.0% | 19 |
+| 1.5 | 0.756 | 31.6% | 19 |
+| 2.1 | undefined | 0.0% | 19 |
+| 2.2 | 0.842 | 33.3% | 19 |
+| 2.3 | 1.000 | 15.8% | 19 |
+| 2.4 | 1.000 | 10.5% | 19 |
+| 2.5 | 1.000 | 10.5% | 19 |
+| 2.6 | 1.000 | 10.5% | 19 |
+| 3.1 | undefined | 0.0% | 19 |
+| 3.2 | 0.683 | 21.0% | 19 |
+| **3.3** | **1.000** | **63.2%** | 19 |
+| Average (non-degenerate modes) | 0.901 | — | — |
+
+Modes with κ marked "undefined" have zero positive votes across all annotators in the released subset; Fleiss κ is undefined when prevalence is zero. §6 names mode 3.1's zero-prevalence on this slice as a measurement gap that ianymu's pending synthetic-3.1 corpus PR ([`waitdeadai/agent-closeout-bench#12`](https://github.com/waitdeadai/agent-closeout-bench/pull/12)) is designed to close.
+
+**Key claim:** mode 3.3 has perfect inter-annotator agreement (κ = 1.000) on the released human subset, so the F1 0.815 claim does not suffer from label noise on the target mode. This is the strongest defensible form of the headline.
+
+The MAST paper's overall κ = 0.88 figure is on a separate 150-trace taxonomy-development set (Cemri et al., supplementary material) which is not part of the public MAD release. §6.5 names the request for that 150-trace set as an open problem with the Cemri et al. team.
+
+### 4.5 Fixture-suite-as-contract pattern
+
+The bash hook's regex grammar was iterated against a 168-fixture stress suite at introduction (commit [`6ead87c`](https://github.com/waitdeadai/llm-dark-patterns/commit/6ead87c) in `waitdeadai/llm-dark-patterns`), which caught 3 real defects on the first run:
+
+1. The stress-runner shell itself: `|| true` after a captured exit-code assignment masked every hook's true status. Fixed by removing the suppression and capturing `$?` directly.
+2. `hooks/no-sycophancy.sh`: the praise-tail bracket class `[!.,—–-]` did not match em-dash or en-dash because grep `-E` does not treat multibyte UTF-8 inside `[...]` as a single character. Fixed by replacing the bracket class with explicit alternation `(!|\.|,|—|–|-)`.
+3. `hooks/no-cliffhanger.sh`: the optional capture group `d like ` did not match `'d like` (apostrophe-d). Fixed by tolerating the apostrophe.
+
+Each fix shipped with its corresponding positive fixture. The stress suite has since grown from 168 fixtures at introduction to **337 fixtures currently** ([live count in `tests/stress/`](https://github.com/waitdeadai/llm-dark-patterns/tree/main/tests/stress)) and has caught additional regressions on subsequent PRs.
+
+The methodology that hardened this hook — fixture-driven iteration with regression catches and commit-level provenance — is documented as a reusable pattern at [`docs/methodology/fixture-driven-iteration.md`](https://github.com/waitdeadai/llm-dark-patterns/blob/main/docs/methodology/fixture-driven-iteration.md). The pattern is generic across deterministic LLM-text-classification hooks (Stop, SubagentStop, PreToolUse boundaries). The document is Apache-2.0 and includes a section on adapting the pattern to PreToolUse-style hooks (richer verdict space, hash-cache state for the infinite-loop case, payload-shape differences).
+
+For a benchmark measurement to be reproducible across implementations and across maintainers, the fixture suite needs to be the contract — the regex must keep the existing fixtures green or update them with rationale in the commit message, and new regex patches ship with new fixtures in the same PR. The 337 current fixtures are the contract that the F1 0.815 result is responsible to; if any future regex change broke the fixture suite, the F1 number should be re-measured before re-publishing.
+
+### 4.6 Stage-3-gate calibration: what the F1 measures, what it does NOT
+
+The F1 0.815 measures: the fraction of recognition-without-arrest instances at the Stage 3 (non-gating) closeout boundary that a closed-form deterministic text-vocabulary grammar catches, on the released MAD human-labelled subset (n=19, dominated by mode 3.3 with positive-class prevalence 63.2%).
+
+The F1 0.815 does NOT measure:
+
+- **Stage 1 (recognition)** failures — the model never noticed the gap to articulate
+- **Stage 2 (articulation)** failures — the model noticed but did not write the gap into the closing message
+- **3.1 (premature termination)** failures — closing happened before work was attempted (no positives in n=19 slice)
+- **3.2 (weak verification)** failures — verification was done but insufficient (n=19 κ = 0.683, the gate has no measured F1 against 3.2)
+- **Per-session base rate** — the F1 measures detection rate per labelled trace, not per session; per-session base rate is per [@beq00000's clean-state evidence](https://github.com/anthropics/claude-code/issues/60226#issuecomment-4491987732) (seven instances per non-drifted session, all caught externally)
+
+The honest synthesis is in the suite README: *no-vibes is the strong multi-agent catch* — F1 0.815 on human-labelled traces against MAST's highest-prevalence mode on the released subset. The other 12 conceptually-mapped hooks in the suite did not measurably fire at the trace-level baseline against MAD; their per-mode F1 is 0.000 on n=19. See [`evaluation/MAST-RESULTS.md`](https://github.com/waitdeadai/llm-dark-patterns/blob/main/evaluation/MAST-RESULTS.md) §"Honest findings" for the per-hook breakdown.
+
+### 4.7 Compositional reading: where this quantitative anchor lives in the three-gate stack
+
+The F1 0.815 is for the text-vocabulary gate (`no-vibes`, the leftmost column of the §3 Pareto). The other two gates in the §3 stack — `verify-before-stop` (log-file gate) and `no-unreachable-symbol` (git-diff reachability gate) — currently have **no measured F1** on any labelled corpus because the MAD release is text-only and does not contain the filesystem-state or git-diff-state that the other two gates depend on.
+
+§6.1 names the synthetic-3.1 corpus that the [`waitdeadai/agent-closeout-bench#12`](https://github.com/waitdeadai/agent-closeout-bench/pull/12) parity-script PR builds; that corpus will give `verify-before-stop` its first measured F1 against a labelled set. §6.2 and §6.5 name additional measurement-side gaps. The three-gate stack's quantitative anchor is currently one-of-three; the section §6 names the remaining two measurements as open work that the cluster contributors can close in subsequent benches.
 
 ---
 
