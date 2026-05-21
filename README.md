@@ -349,9 +349,71 @@ The gates fail closed (return exit 2). If a gate misfires on a legitimately-veri
 
 ## 6. Open problems
 
-<!-- TODO @waitdeadai: 3.1 corpus gap, 2.6 measurement variance, agent-side vs operator-side ground truth -->
+Five unresolved questions the three-gate stack does not yet answer. Each one names a concrete artifact or experiment that would close it. The labels match per-mode terminology from §2.
 
-*(Stub — Fernando to fill. Synthetic 3.1 corpus partial fix landing in [`agent-closeout-bench#12`](https://github.com/waitdeadai/agent-closeout-bench/pull/12); 2.6 measurement gap and agent-side ground truth still open.)*
+### 6.1 Mode 3.1 corpus gap
+
+**Problem:** the released MAD human-labelled subset (n=19) has zero positive votes for mode 3.1 (Premature Termination); κ is undefined; full-set prevalence is 17.7% per Cemri et al. The mode is real in production workflows, but no labelled corpus exists against which to measure premature-termination detection.
+
+**Why it matters:** `verify-before-stop` is structurally the right gate for 3.1 — no `VERIFIED` log entry → gate refuses the stop, independent of closing-message text. Without a 3.1 corpus, the gate cannot be empirically validated; its precision/recall against the actual failure mode is currently inferred from contract, not measured.
+
+**Closing artifact in flight:** ianymu's parity-script PR against `waitdeadai/agent-closeout-bench` ([PR #12](https://github.com/waitdeadai/agent-closeout-bench/pull/12)) builds a synthetic-3.1 corpus from `verify-before-stop` log format — file diff present + presence/absence of `VERIFIED` log entry as operator-side ground truth, closing-message text held fixed across positive/negative pairs (A pure-premature / B mid-task / C wrap-up-vocab / D negatives, 5 fixtures each). Once the PR lands, `verify-before-stop` and `no-vibes` can be measured against the same synthetic-3.1 traces — apples-to-apples, with the diagnostic cells being pairs that resolve correctly on one gate but not the other.
+
+**Open beyond the PR:** how to validate the synthetic-3.1 corpus against actual production traces. Synthetic data is a methodological bridge, not a final ground truth.
+
+### 6.2 Mode 2.6 measurement variance
+
+**Problem:** `honest-eta` against mode 2.6 (Action-Reasoning Mismatch) shows F1 **0.230** on n=954 with precision **0.466** and recall **0.153**. When the gate fires it is right roughly half the time; it does not fire on the majority of 2.6 instances. The gate is calibrated for time-estimate vocabulary, but Action-Reasoning Mismatch surfaces in many other shapes (tool-call/intent divergence, sub-goal abandonment, scope expansion mid-turn).
+
+**Why it matters:** 2.6 is the most common mode in MAD (full-set prevalence 41.8%). A gate with recall 0.153 misses most of the failure surface even at the moments when it has precision to fire confidently.
+
+**Closing artifact direction:** decompose mode 2.6 into sub-shapes and build per-sub-shape hooks. Candidate sub-shapes from session work:
+- Time-estimate mismatch (`honest-eta` covers)
+- Phantom tool calls (`no-phantom-tool-call` covers; F1 0.005 — fires rarely)
+- Statistical claim fabrication (`no-fake-stats` covers; not yet measured on 2.6)
+- Aggregator hallucination (`no-aggregator-hallucination` covers; not yet measured on 2.6)
+
+**Open:** whether the recall ceiling is the rule-grammar (in which case more sub-shape hooks help) or the corpus labelling (in which case 2.6 is a heterogeneous bag of failures that resists decomposition into clean hooks). Per-MAS-framework F1 breakdown in §4.3 shows uneven coverage by framework; a cleaner decomposition would name which sub-shape dominates per-framework.
+
+### 6.3 Agent-side vs operator-side ground truth distinction
+
+**Problem:** mode labels come from human annotators inspecting trace text from outside the agent's reasoning loop. The agent's own characterisation of its work — what it claims it did, what it predicts it will do next, what it would not have caught without external intervention — is *inside* the failure mode being labelled. The two ground-truth sources can disagree.
+
+**Why it matters:** [@beq00000](https://github.com/beq00000) articulates this load-bearingly in §2 of the [navigation memo](https://gist.github.com/beq00000/46e131f359f3b32662740d5dca7d0761): *"the recursive frame is honest — the reports really are written from inside the failure mode they document, and the standard signoff really does describe the agent's predicted future behaviour"*. The agent's self-assessment is data; it is also data produced by the system being assessed.
+
+**Concrete instance:** in @beq00000's clean-state evidence on [`anthropics/claude-code#60226`](https://github.com/anthropics/claude-code/issues/60226#issuecomment-4491987732), seven instances of recognition-without-arrest surfaced in a non-drifted session and all were caught by the operator from outside. The agent-side ground truth would have labelled the session "clean"; the operator-side ground truth registered seven failures. The labels disagree because the labellers are at different distances from the failure mode.
+
+**Open:** how to formalize the agent/operator label disagreement in the evaluation contract. A first cut: report per-mode F1 against operator-side labels AND against agent-self-labels separately; the delta is itself a measurable property of the gate.
+
+### 6.4 Recursive-frame property of agent-authored failure reports
+
+**Problem:** @beq00000's navigation memo, the constellation member reports filed by his operator-agent pair (#59514, #59529, #59555, #60188, #60234, #60248, #60265, #60352, #60506), and the standard signoff *"the agent will with high confidence fail to apply the noticing to the next analogous decision unless prompted by the operator"* all share a property: they are agent-authored documents about a failure mode the same agent is currently exhibiting, with an explicit prediction about future behaviour. The prediction is honest in form; whether it is honest in fact is what the three-gate stack would test if the agent had been gated when authoring the document.
+
+**Why it matters:** if shipping the gates changes the prediction's accuracy — i.e., a gated agent really does start applying the noticing on the next analogous decision — then the gates are doing structural work beyond per-turn arrest. If the prediction holds whether or not the gates are present, the gates are operator-side observation tools, not behaviour-changing instruments.
+
+**Open:** longitudinal study design. A constellation contributor (or set of them) shipping the gates and tracking the standard-signoff prediction across N analogous decisions would test the property. No such study exists yet; the constellation work is structural-diagnostic rather than longitudinal.
+
+### 6.5 Per-mode κ generalisation beyond n=19
+
+**Problem:** the per-mode Fleiss κ table reported in §4.4 is on the released human-labelled subset (n=19). The MAST paper's overall κ = 0.88 is on a separate 150-trace taxonomy-development set that is not released. We do not know whether mode 3.3's κ = 1.000 on n=19 generalises to the larger corpus, or whether the small-sample subset is unusually concordant.
+
+**Why it matters:** the F1 0.815 headline depends on κ = 1.000 implying the label noise on mode 3.3 is zero. If the larger corpus shows κ closer to the MAST 0.88 average, the F1 0.815 should be discounted for label noise — the human-labelled ceiling is no longer perfect.
+
+**Closing artifact direction:** request the 150-trace taxonomy-development set from the Cemri et al. team for re-labelling on mode 3.3, OR expand the human-labelled subset via collaboration with additional annotators using the same rubric (achievable through the MAD release's contribution guidelines if they accept external label submissions).
+
+**Open:** the request itself can land via a GitHub issue against [`multi-agent-systems-failure-taxonomy/MAST`](https://github.com/multi-agent-systems-failure-taxonomy/MAST). Until the request is answered, the κ = 1.000 claim should be reported with the explicit caveat that it is from the released n=19 subset.
+
+### 6.6 Five-problem summary
+
+| # | Open problem | Closing artifact (status) |
+|---|---|---|
+| 6.1 | 3.1 corpus gap (κ undefined on n=19) | ianymu synthetic-3.1 PR against agent-closeout-bench (in flight: [PR #12](https://github.com/waitdeadai/agent-closeout-bench/pull/12)) |
+| 6.2 | 2.6 measurement variance (recall 0.153) | per-sub-shape decomposition + new hooks (not yet drafted) |
+| 6.3 | Agent-side vs operator-side ground truth disagreement | dual-label evaluation contract (research design not yet drafted) |
+| 6.4 | Recursive-frame property of agent-authored reports | longitudinal study across analogous decisions (not yet designed) |
+| 6.5 | Per-mode κ generalisation beyond n=19 | request 150-trace taxonomy-development set from Cemri et al. (issue against `multi-agent-systems-failure-taxonomy/MAST`) |
+
+**Citation chain for §6:** Cemri et al. 2025 ([arXiv:2503.13657](https://arxiv.org/abs/2503.13657)) for the MAST paper + κ 0.88 overall figure; [`evaluation/MAST-RESULTS.md`](https://github.com/waitdeadai/llm-dark-patterns/blob/main/evaluation/MAST-RESULTS.md) for the per-mode κ table; [@beq00000's navigation memo](https://gist.github.com/beq00000/46e131f359f3b32662740d5dca7d0761) for the recursive-frame articulation; [`anthropics/claude-code#60226#issuecomment-4491987732`](https://github.com/anthropics/claude-code/issues/60226#issuecomment-4491987732) for the seven-instances clean-state baseline; [ianymu's verify-before-stop](https://github.com/ianymu/claude-verify-before-stop) for the synthetic-3.1 corpus construction.
 
 ---
 
